@@ -193,21 +193,41 @@ def send_case_role(spec: dict, case: dict, role: str, *, timeout: float = 10.0) 
         }
 
 
-class RunResult(tuple):
-    __slots__ = ()
-    def __new__(cls, responses_by_case, findings, spec=None):
-        return tuple.__new__(cls, (responses_by_case, findings))
+class RunResult:
+    def __init__(self, responses_by_case, findings, spec=None):
+        self._responses = responses_by_case
+        self._findings = findings
+        self._spec = spec
+    def __iter__(self):
+        yield self._responses
+        yield self._findings
+    def __getitem__(self, idx):
+        return (self._responses, self._findings)[idx]
+    def __len__(self):
+        return 2
     @property
     def responses(self):
-        return self[0]
+        return self._responses
     @property
     def findings(self):
-        return self[1]
+        return self._findings
+    @property
+    def name(self):
+        s = self._spec
+        if isinstance(s, dict):
+            return s.get('name') or 'AuthRage'
+        return getattr(s, 'name', None) or 'AuthRage'
+    @property
+    def base_url(self):
+        s = self._spec
+        if isinstance(s, dict):
+            return s.get('base_url')
+        return getattr(s, 'base_url', None)
     @property
     def score(self):
         try:
             from .scoring import score_findings
-            return score_findings(self[1])
+            return score_findings(self._findings)
         except Exception:
             return 100
     @property
@@ -219,12 +239,12 @@ class RunResult(tuple):
             return "A"
     @property
     def passed(self):
-        return len(self[1]) == 0
+        return len(self._findings) == 0
     @property
     def summary(self):
         try:
             from .scoring import summarize
-            return summarize(self[1])
+            return summarize(self._findings)
         except Exception:
             return {}
 
