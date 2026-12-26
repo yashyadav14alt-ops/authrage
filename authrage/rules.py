@@ -18,7 +18,10 @@ RULES = {
         "rule_id": "ARZ001",
         "title": "BOLA/IDOR: object access control failure",
         "severity": "high",
-        "description": "A denied or non-owner role received a successful response comparable to an authorized owner response.",
+        "description": (
+            "A denied or non-owner role received a successful response comparable to an authorized owner "
+            "response, or accessed a different object on an object-id endpoint (id mismatch)."
+        ),
         "remediation": "Enforce object-level authorization checks for the requested resource and role.",
     },
     "ARZ002": {

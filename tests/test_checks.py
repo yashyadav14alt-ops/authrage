@@ -172,3 +172,45 @@ def test_rules_have_required_fields():
         assert rule["rule_id"] == rid
         assert rule["severity"] in {"critical", "high", "medium", "low", "info"}
         assert rule["title"]
+
+
+def test_object_id_path_with_different_id_mismatch_flags_bola():
+    case = {
+        "id": "get-user-9",
+        "method": "GET",
+        "path": "/users/9",
+        "owner_role": "user",
+        "allow_roles": ["user", "admin"],
+        "deny_roles": ["other_user"],
+    }
+    responses = {
+        "user": _resp(200, '{"id":9,"name":"Alice","role":"user"}'),
+        # deny role gets different object's data (id mismatch) on an object-id endpoint
+        "other_user": _resp(200, '{"id":42,"name":"Bob","role":"user"}'),
+    }
+    findings = evaluate_case(case, responses)
+    rule_ids = [f["rule_id"] for f in findings]
+    assert "ARZ002" in rule_ids  # still a BFLA/access-control failure
+    assert "ARZ001" in rule_ids  # also BOLA/IDOR due to object-id mismatch
+    arz001 = [f for f in findings if f["rule_id"] == "ARZ001"][0]
+    assert arz001["severity"] == "high"
+    assert arz001["evidence"]["object_id_path"] is True
+    assert arz001["evidence"]["id_mismatches"]
+    assert arz001["evidence"]["id_mismatches"][0]["key"] == "id"
+
+
+def test_arz005_does_not_flag_normal_id_fields_alone():
+    case = {
+        "id": "profile-id-only",
+        "method": "GET",
+        "path": "/items/1",
+        "owner_role": "user",
+        "allow_roles": ["user"],
+        "deny_roles": [],
+    }
+    responses = {
+        "user": _resp(200, '{"id":1,"user_id":2,"accountId":3,"name":"Alice","status":"active"}'),
+    }
+    findings = evaluate_case(case, responses)
+    arz005 = [f for f in findings if f["rule_id"] == "ARZ005"]
+    assert arz005 == []

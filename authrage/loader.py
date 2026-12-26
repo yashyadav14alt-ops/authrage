@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .models import Case, Role, Spec
 
@@ -187,4 +188,28 @@ def load_openapi(path: str | Path) -> dict[str, Any]:
         raise SpecLoadError(f'invalid JSON in {source}: {e}') from e
     if not isinstance(data, dict):
         raise SpecLoadError('OpenAPI document must be a JSON object')
+    return data
+
+
+def load_har(path: str | Path) -> dict[str, Any]:
+    """Load a HAR JSON file and return the parsed object."""
+    source = Path(path)
+    try:
+        raw = source.read_text(encoding="utf-8-sig")
+    except FileNotFoundError as e:
+        raise SpecLoadError(f"HAR file not found: {source}") from e
+    except OSError as e:
+        raise SpecLoadError(f"cannot read HAR file {source}: {e}") from e
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise SpecLoadError(f"invalid JSON in {source}: {e}") from e
+    if not isinstance(data, dict):
+        raise SpecLoadError("HAR document must be a JSON object")
+    log = data.get("log")
+    if not isinstance(log, dict):
+        raise SpecLoadError("HAR document must contain a log object")
+    entries = log.get("entries")
+    if not isinstance(entries, list):
+        raise SpecLoadError("HAR log.entries must be a list")
     return data

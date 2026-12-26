@@ -83,10 +83,19 @@ def _meta(result: Any) -> dict[str, Any]:
         return dict(meta)
     # gather common fields
     out: dict[str, Any] = {}
-    for k in ("name", "base_url", "mode", "cases_total", "requests_sent"):
+    for k in ("name", "spec_name", "base_url", "mode", "cases_total", "requests_sent", "requests_planned"):
         v = _get(result, k, None)
         if v is not None:
             out[k] = v
+    if "name" not in out and out.get("spec_name"):
+        out["name"] = out["spec_name"]
+    # infer mode from dry_run flag
+    if "mode" not in out:
+        dry = _get(result, "dry_run", None)
+        if dry is True:
+            out["mode"] = "dry-run"
+        elif dry is False:
+            out["mode"] = "run"
     return out
 
 
@@ -101,6 +110,12 @@ def render_console(result: Any) -> str:
         lines.append(f"Target: {meta['base_url']}")
     if meta.get("mode"):
         lines.append(f"Mode: {meta['mode']}")
+    if meta.get("cases_total") is not None:
+        lines.append(f"Cases: {meta['cases_total']}")
+    if meta.get("requests_sent") is not None:
+        lines.append(f"Requests sent: {meta['requests_sent']}")
+    if meta.get("requests_planned") is not None:
+        lines.append(f"Requests planned: {meta['requests_planned']}")
     lines.append(
         "Summary: total={total} critical={critical} high={high} medium={medium} low={low} info={info}".format(
             total=summary.get("total", len(findings)),
@@ -164,6 +179,12 @@ def render_markdown(result: Any) -> str:
         lines.append(f"- **Target:** {_md_escape(meta['base_url'])}")
     if meta.get("mode"):
         lines.append(f"- **Mode:** {_md_escape(meta['mode'])}")
+    if meta.get("cases_total") is not None:
+        lines.append(f"- **Cases:** {_md_escape(meta['cases_total'])}")
+    if meta.get("requests_sent") is not None:
+        lines.append(f"- **Requests sent:** {_md_escape(meta['requests_sent'])}")
+    if meta.get("requests_planned") is not None:
+        lines.append(f"- **Requests planned:** {_md_escape(meta['requests_planned'])}")
     lines.append(f"- **Total findings:** {summary.get('total', len(findings))}")
     lines.append("")
     lines.append("## Summary")
@@ -235,6 +256,12 @@ def render_html(result: Any) -> str:
         meta_rows += f"<p><strong>Target:</strong> <code>{base_url}</code></p>"
     if mode:
         meta_rows += f"<p><strong>Mode:</strong> {mode}</p>"
+    if meta.get("cases_total") is not None:
+        meta_rows += f"<p><strong>Cases:</strong> {_html_text(meta.get('cases_total'))}</p>"
+    if meta.get("requests_sent") is not None:
+        meta_rows += f"<p><strong>Requests sent:</strong> {_html_text(meta.get('requests_sent'))}</p>"
+    if meta.get("requests_planned") is not None:
+        meta_rows += f"<p><strong>Requests planned:</strong> {_html_text(meta.get('requests_planned'))}</p>"
     return f"""<!doctype html>
 <html lang="en">
 <head>

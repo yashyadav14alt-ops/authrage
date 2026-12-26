@@ -121,3 +121,53 @@ def test_render_report_dispatch_and_unknown_format():
         assert "unsupported format" in str(e)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_render_console_shows_base_url_mode_and_counts():
+    result = {
+        "meta": {
+            "name": "demo-api",
+            "base_url": "https://api.example.test",
+            "mode": "dry-run",
+            "cases_total": 2,
+            "requests_planned": 6,
+            "requests_sent": 0,
+        },
+        "findings": [],
+    }
+    out = render_console(result)
+    assert "Target: https://api.example.test" in out
+    assert "Mode: dry-run" in out
+    assert "Cases: 2" in out
+    assert "Requests sent: 0" in out
+    assert "Requests planned: 6" in out
+
+
+def test_render_markdown_shows_base_url_and_mode():
+    result = {
+        "meta": {"name": "demo-api", "base_url": "https://api.example.test", "mode": "send"},
+        "findings": [],
+    }
+    out = render_markdown(result)
+    assert "- **Target:** https://api.example.test" in out
+    assert "- **Mode:** send" in out
+
+
+def test_render_html_shows_base_url_and_mode():
+    result = {
+        "meta": {"name": "demo-api", "base_url": "https://api.example.test", "mode": "send"},
+        "findings": [],
+    }
+    out = render_html(result)
+    assert "<strong>Target:</strong> <code>https://api.example.test</code>" in out
+    assert "<strong>Mode:</strong> send" in out
+
+
+def test_render_json_preserves_meta():
+    result = {
+        "meta": {"name": "demo-api", "base_url": "https://api.example.test", "mode": "dry-run"},
+        "findings": [],
+    }
+    payload = json.loads(render_json(result))
+    assert payload["meta"]["base_url"] == "https://api.example.test"
+    assert payload["meta"]["mode"] == "dry-run"

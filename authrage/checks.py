@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from .rules import make_finding
@@ -26,6 +27,10 @@ SENSITIVE_VALUE_RES = [
     re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
 ]
 ID_KEY_RE = re.compile(r"(?i)(^id$|_id$|userId|accountId|ownerId|tenantId|email)")
+# Paths with a numeric/UUID-like object identifier segment (e.g. /users/123, /items/abc-def-...).
+OBJECT_ID_SEGMENT_RE = re.compile(
+    r"/(\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})(?:/|$)"
+)
 
 
 def _status(resp: dict | None) -> int | None:
@@ -81,20 +86,17 @@ def body_similarity(a: str, b: str) -> float:
         return 0.0
     if a_n == b_n:
         return 1.0
-    # cheap token Jaccard
+    # token Jaccard
     a_tokens = set(re.findall(r"[a-z0-9_@.\-]+", a_n))
     b_tokens = set(re.findall(r"[a-z0-9_@.\-]+", b_n))
     if not a_tokens and not b_tokens:
-        return 1.0
-    union = a_tokens | b_tokens
-    if not union:
-        return 0.0
-    jaccard = len(a_tokens & b_tokens) / len(union)
-    # also consider prefix/length closeness to avoid tiny-token distortion
-    min_len = min(len(a_n), len(b_n))
-    max_len = max(len(a_n), len(b_n))
-    length_ratio = min_len / max_len if max_len else 1.0
-    return round((0.7 * jaccard) + (0.3 * length_ratio), 4)
+        token_ratio = 1.0
+    else:
+        union = a_tokens | b_tokens
+        token_ratio = (len(a_tokens & b_tokens) / len(union)) if union else 0.0
+    # sequence ratio (stdlib) captures ordering/structure similarity
+    seq_ratio = SequenceMatcher(None, a_n, b_n).ratio()
+    return round((0.5 * token_ratio) + (0.5 * seq_ratio), 4)
 
 
 def extract_ids(obj: Any, prefix: str = "") -> dict[str, set[str]]:
@@ -142,6 +144,32 @@ def _same_key_ids(owner_body: str, other_body: str) -> list[dict]:
         if common:
             overlaps.append({"key": k, "values": common[:5]})
     return overlaps
+
+
+def _id_mismatches(owner_body: str, other_body: str) -> list[dict]:
+    """Return id-like keys present in both bodies but with disjoint values (different object)."""
+    owner_json = parse_body_json(owner_body)
+    other_json = parse_body_json(other_body)
+    if owner_json is None or other_json is None:
+        return []
+    owner_ids = extract_ids(owner_json)
+    other_ids = extract_ids(other_json)
+    mismatches = []
+    for k, owner_vals in owner_ids.items():
+        other_vals = other_ids.get(k, set())
+        if owner_vals and other_vals and owner_vals.isdisjoint(other_vals):
+            mismatches.append({
+                "key": k,
+                "owner_values": sorted(owner_vals)[:5],
+                "other_values": sorted(other_vals)[:5],
+            })
+    return mismatches
+
+
+def _path_has_object_id(path: str | None) -> bool:
+    if not path:
+        return False
+    return bool(OBJECT_ID_SEGMENT_RE.search(str(path)))
 
 
 def _looks_sensitive(body: str) -> list[str]:
@@ -222,18 +250,27 @@ def evaluate_case(case: dict, responses_by_role: dict[str, dict] | None) -> list
         if _is_2xx(status):
             similar = None
             id_overlaps: list[dict] = []
+            id_mismatches: list[dict] = []
             if owner_ok:
                 similar = body_similarity(owner_body, body)
                 id_overlaps = _same_key_ids(owner_body, body)
+                id_mismatches = _id_mismatches(owner_body, body)
 
             is_anon = _is_anon_role(role)
+            case_path = str(_g(case, "path") or "")
+            object_id_path = _path_has_object_id(case_path)
             if is_anon:
                 findings.append(make_finding(
                     "ARZ003",
                     case_id=case_id,
                     role=role,
                     message=f"Anonymous role '{role}' received success status {status} on a protected case.",
-                    evidence={**evidence_base, "body_similarity_to_owner": similar, "id_overlaps": id_overlaps},
+                    evidence={
+                        **evidence_base,
+                        "body_similarity_to_owner": similar,
+                        "id_overlaps": id_overlaps,
+                        "id_mismatches": id_mismatches,
+                    },
                 ))
             else:
                 findings.append(make_finding(
@@ -241,7 +278,12 @@ def evaluate_case(case: dict, responses_by_role: dict[str, dict] | None) -> list
                     case_id=case_id,
                     role=role,
                     message=f"Denied role '{role}' received success status {status}; endpoint may allow unauthorized function access.",
-                    evidence={**evidence_base, "body_similarity_to_owner": similar, "id_overlaps": id_overlaps},
+                    evidence={
+                        **evidence_base,
+                        "body_similarity_to_owner": similar,
+                        "id_overlaps": id_overlaps,
+                        "id_mismatches": id_mismatches,
+                    },
                 ))
 
             # BOLA/IDOR signal: denied role got 2xx comparable to owner success.
@@ -254,24 +296,31 @@ def evaluate_case(case: dict, responses_by_role: dict[str, dict] | None) -> list
                 # If both 2xx and no owner body available, still suspicious when same status.
                 if similar is None and status == owner_status:
                     owner_like = True
-            else:
-                # No owner baseline; still suspicious for object-like endpoints but weaker.
-                # Avoid overclaiming: only flag when case has owner_role/deny relation and looks like object access.
-                owner_like = False
 
-            if owner_like:
+            # Object-id path + different object's data (id mismatch) is also BOLA/IDOR:
+            # deny role accessed an object endpoint and got a different object's data.
+            bola_id_mismatch = bool(owner_ok and object_id_path and id_mismatches)
+
+            if owner_like or bola_id_mismatch:
+                reason = "comparable to owner response"
+                if bola_id_mismatch and not owner_like:
+                    reason = "different object data on object-id endpoint (id mismatch)"
+                elif bola_id_mismatch and owner_like:
+                    reason = "comparable to owner response with object-id indicators"
                 findings.append(make_finding(
                     "ARZ001",
                     case_id=case_id,
                     role=role,
                     message=(
-                        f"Denied role '{role}' received a success response comparable to owner role "
-                        f"'{owner_role}' (possible BOLA/IDOR)."
+                        f"Denied role '{role}' received a success response {reason} "
+                        f"relative to owner role '{owner_role}' (possible BOLA/IDOR)."
                     ),
                     evidence={
                         **evidence_base,
                         "body_similarity_to_owner": similar,
                         "id_overlaps": id_overlaps,
+                        "id_mismatches": id_mismatches,
+                        "object_id_path": object_id_path,
                         "owner_body_excerpt": owner_body[:200],
                         "role_body_excerpt": body[:200],
                     },

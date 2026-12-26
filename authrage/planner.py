@@ -4,11 +4,27 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
-from .loader import SpecLoadError
+from .loader import SpecLoadError, load_har
 
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
+_AUTH_HEADER_NAMES = {
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "api-key",
+    "apikey",
+    "x-session-token",
+    "x-access-token",
+}
+_REDACTED = "<REDACTED>"
 
 
 def _slug(text: str) -> str:
@@ -48,9 +64,33 @@ def _has_security(operation: dict[str, Any], root: dict[str, Any]) -> bool:
 
 def _normalize_path(path: str) -> str:
     path = path.strip()
+    if not path:
+        return "/"
     if not path.startswith("/"):
         path = "/" + path
     return path
+
+
+def _guess_owner_role(path: str, operation: dict[str, Any] | None = None) -> str:
+    # Explicit extension wins.
+    if isinstance(operation, dict):
+        ext = operation.get("x-owner-role") or operation.get("x-authrage-owner-role")
+        if isinstance(ext, str) and ext.strip():
+            return ext.strip()
+    p = path.lower()
+    # Common admin/privileged path markers.
+    admin_markers = ("/admin", "/internal", "/management", "/staff", "/backoffice")
+    if any(marker in p for marker in admin_markers):
+        return "admin"
+    return "user"
+
+
+def _dedupe_roles(roles: list[str]) -> list[str]:
+    out: list[str] = []
+    for r in roles:
+        if r not in out:
+            out.append(r)
+    return out
 
 
 def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
@@ -109,8 +149,9 @@ def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
             }
 
             if _has_security(op, doc):
-                case["owner_role"] = "user"
-                case["allow_roles"] = ["admin", "user"]
+                owner_role = _guess_owner_role(path, op)
+                case["owner_role"] = owner_role
+                case["allow_roles"] = _dedupe_roles(["admin", owner_role])
                 case["deny_roles"] = ["anon"]
                 case["expect"] = {"status": 200}
             else:
@@ -146,22 +187,335 @@ def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
     }
     return spec
 
+def _is_auth_header(name: str) -> bool:
+    lower = name.strip().lower()
+    if lower in _AUTH_HEADER_NAMES:
+        return True
+    # heuristic: obvious auth-related names
+    tokens = re.split(r"[^a-z0-9]+", lower)
+    return any(t in {"auth", "authorization", "cookie", "token", "secret", "session", "apikey", "key"} for t in tokens)
 
-def build_plan(openapi: Any) -> dict[str, Any]:
-    """Build a test-plan skeleton from an OpenAPI dict or path."""
-    if isinstance(openapi, (str, Path)):
-        return plan_from_openapi(openapi)
-    if isinstance(openapi, dict):
-        # write temp? no - instead handle dict directly
-        # reuse plan_from_openapi logic by simulating: accept dict by saving logic
-        # simplest: monkey through a temp file
-        import tempfile, os, json as _json
-        fd, tmp = tempfile.mkstemp(suffix='.json', prefix='authrage-openapi-')
+
+def _redact_headers(headers: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in headers.items():
+        if not isinstance(k, str) or not k:
+            continue
+        if not isinstance(v, str):
+            v = "" if v is None else str(v)
+        out[k] = _REDACTED if _is_auth_header(k) else v
+    return out
+
+
+def _headers_from_har_list(values: Any) -> dict[str, str]:
+    # HAR headers are list of {"name":..., "value":...}
+    out: dict[str, str] = {}
+    if not isinstance(values, list):
+        return out
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(value, str):
+            value = "" if value is None else str(value)
+        # preserve first-seen casing/name; last value wins for simplicity
+        out[name] = value
+    return out
+
+
+def _query_from_har(request: dict[str, Any], url: str) -> dict[str, Any]:
+    qlist = request.get("queryString")
+    if isinstance(qlist, list) and qlist:
+        out: dict[str, Any] = {}
+        for item in qlist:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            value = item.get("value")
+            if not isinstance(value, str):
+                value = "" if value is None else str(value)
+            # repeated params become list
+            if name in out:
+                existing = out[name]
+                if isinstance(existing, list):
+                    existing.append(value)
+                else:
+                    out[name] = [existing, value]
+            else:
+                out[name] = value
+        return out
+    # fallback: parse from URL
+    try:
+        pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    except Exception:
+        return {}
+    out2: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out2:
+            existing = out2[k]
+            if isinstance(existing, list):
+                existing.append(v)
+            else:
+                out2[k] = [existing, v]
+        else:
+            out2[k] = v
+    return out2
+
+
+def _body_from_har(request: dict[str, Any]) -> Any:
+    post = request.get("postData")
+    if not isinstance(post, dict):
+        return None
+    text = post.get("text")
+    if not isinstance(text, str) or text == "":
+        # some HARs use params
+        params = post.get("params")
+        if isinstance(params, list) and params:
+            out: dict[str, Any] = {}
+            for item in params:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                value = item.get("value")
+                if not isinstance(value, str):
+                    value = "" if value is None else str(value)
+                out[name] = value
+            return out or None
+        return None
+    mime = post.get("mimeType")
+    mime_l = mime.lower() if isinstance(mime, str) else ""
+    if "json" in mime_l or text.lstrip().startswith(("{", "[")):
+        try:
+            return json.loads(text)
+        except Exception:
+            return text
+    return text
+
+
+def _status_from_har(response: Any) -> int | None:
+    if not isinstance(response, dict):
+        return None
+    status = response.get("status")
+    if isinstance(status, int) and not isinstance(status, bool) and status > 0:
+        return status
+    return None
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    try:
+        parts = urlsplit(url)
+    except Exception:
+        return None
+    if not parts.scheme or not parts.hostname:
+        return None
+    return (parts.scheme.lower(), parts.hostname.lower(), parts.port)
+
+
+def _base_url_from_origin(origin: tuple[str, str, int | None]) -> str:
+    scheme, host, port = origin
+    netloc = host
+    if port is not None:
+        # omit default ports
+        if not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            netloc = f"{host}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+def _fingerprint(value: Any) -> str:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except Exception:
+        return str(value)
+
+
+def plan_from_har(har_path: str | Path | dict[str, Any]) -> dict[str, Any]:
+    """Return a spec dict skeleton from a HAR file or dict (no network)."""
+    doc = load_har(har_path) if not isinstance(har_path, dict) else har_path
+    log = doc.get("log", {})
+    entries = log.get("entries", []) if isinstance(log, dict) else []
+    if not isinstance(entries, list) or not entries:
+        raise SpecLoadError("HAR log.entries is empty")
+
+    # First pass: determine base origin from first entry with absolute URL.
+    base_origin: tuple[str, str, int | None] | None = None
+    base_url = "https://api.example.test"
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        req = entry.get("request")
+        if not isinstance(req, dict):
+            continue
+        url = req.get("url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        origin = _origin(url)
+        if origin is not None:
+            base_origin = origin
+            base_url = _base_url_from_origin(origin)
+            break
+
+    cases: list[dict[str, Any]] = []
+    seen_case_keys: set[tuple[str, str, str, str]] = set()
+    seen_ids: set[str] = set()
+    saw_auth_header = False
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        req = entry.get("request")
+        resp = entry.get("response")
+        if not isinstance(req, dict):
+            continue
+        method = req.get("method")
+        url = req.get("url")
+        if not isinstance(method, str) or not method.strip():
+            continue
+        if not isinstance(url, str) or not url.strip():
+            continue
+        method_u = method.upper().strip()
+        if method_u not in {m.upper() for m in _HTTP_METHODS}:
+            # skip non-HTTP methods / CONNECT etc.
+            continue
+
+        origin = _origin(url)
+        if origin is not None:
+            if base_origin is not None and origin != base_origin:
+                continue  # different host
+        # relative URL: allowed
+
+        try:
+            parts = urlsplit(url)
+        except Exception:
+            continue
+        path = _normalize_path(parts.path or "/")
+        query = _query_from_har(req, url)
+        body = _body_from_har(req)
+        status = _status_from_har(resp)
+
+        req_headers = _headers_from_har_list(req.get("headers"))
+        if any(_is_auth_header(k) for k in req_headers.keys()):
+            saw_auth_header = True
+
+        # dedupe
+        key = (method_u, path, _fingerprint(query), _fingerprint(body))
+        if key in seen_case_keys:
+            continue
+        seen_case_keys.add(key)
+
+        base_id = _slug(f"{method_u}-{path}")
+        case_id = base_id
+        n = 2
+        while case_id in seen_ids:
+            case_id = f"{base_id}-{n}"
+            n += 1
+        seen_ids.add(case_id)
+
+        case: dict[str, Any] = {
+            "id": case_id,
+            "method": method_u,
+            "path": path,
+        }
+        if query:
+            case["params"] = query
+        if body is not None:
+            case["body"] = body
+
+        secured = any(_is_auth_header(k) for k in req_headers.keys())
+        owner_role = _guess_owner_role(path)
+        if secured:
+            case["owner_role"] = owner_role
+            case["allow_roles"] = _dedupe_roles(["admin", owner_role])
+            case["deny_roles"] = ["anon"]
+        else:
+            case["allow_roles"] = ["admin", "user", "anon"]
+
+        if status is not None:
+            case["expect"] = {"status": status}
+
+        cases.append(case)
+
+    if not cases:
+        raise SpecLoadError("HAR contains no importable same-host HTTP entries")
+
+    # Roles: always include defaults. Use redacted placeholders for auth-bearing roles.
+    roles: dict[str, Any] = {
+        "admin": {"headers": {"Authorization": f"Bearer {_REDACTED}"}},
+        "user": {"headers": {"Authorization": f"Bearer {_REDACTED}"}},
+        "anon": {"headers": {}},
+    }
+    # If we saw auth headers, also emit a captured role showing structure but redacted values.
+    if saw_auth_header:
+        # Collect a representative set of auth headers from the first secured request.
+        captured: dict[str, str] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            req = entry.get("request")
+            if not isinstance(req, dict):
+                continue
+            hdrs = _headers_from_har_list(req.get("headers"))
+            auth_hdrs = {k: v for k, v in hdrs.items() if _is_auth_header(k)}
+            if auth_hdrs:
+                captured = _redact_headers(auth_hdrs)
+                break
+        if captured:
+            roles["captured"] = {"headers": captured}
+
+    spec: dict[str, Any] = {
+        "name": "har-plan",
+        "base_url": base_url,
+        "roles": roles,
+        "cases": cases,
+    }
+    return spec
+
+def build_plan(source: Any) -> dict[str, Any]:
+    """Build a test-plan skeleton from an OpenAPI/HAR dict or file path."""
+    if isinstance(source, (str, Path)):
+        # try to detect HAR vs OpenAPI by content
+        p = Path(source)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            # fall back to openapi planner which has its own errors
+            return plan_from_openapi(source)
+        if isinstance(data, dict) and isinstance(data.get("log"), dict):
+            return plan_from_har(source)
+        return plan_from_openapi(source)
+    if isinstance(source, dict):
+        # Heuristic: HAR has log.entries
+        if isinstance(source.get("log"), dict):
+            import os
+            import tempfile
+
+            fd, tmp = tempfile.mkstemp(suffix=".har.json", prefix="authrage-har-")
+            os.close(fd)
+            try:
+                Path(tmp).write_text(json.dumps(source), encoding="utf-8")
+                return plan_from_har(tmp)
+            finally:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+        import os
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(suffix=".json", prefix="authrage-openapi-")
         os.close(fd)
         try:
-            Path(tmp).write_text(_json.dumps(openapi), encoding='utf-8')
+            Path(tmp).write_text(json.dumps(source), encoding="utf-8")
             return plan_from_openapi(tmp)
         finally:
-            try: os.remove(tmp)
-            except Exception: pass
-    raise TypeError('openapi must be a dict or path')
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+    raise TypeError("source must be a dict or path")

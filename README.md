@@ -1,5 +1,10 @@
 ﻿# AuthRage
 
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-pytest-brightgreen)](tests/)
+[![Deps](https://img.shields.io/badge/deps-stdlib--only-lightgrey)](pyproject.toml)
+
 AuthRage is a small, stdlib-only Python CLI for **authorized** API access-control testing.
 
 It replays **user-provided** requests across roles and reports signals for:
@@ -10,36 +15,40 @@ It replays **user-provided** requests across roles and reports signals for:
 - `ARZ004` Inconsistent auth (unexpected 5xx on denied access)
 - `ARZ005` Sensitive ID leakage (heuristic)
 
-## Safety / legal
+## Authorized use only
 
-**Authorized testing only.** Do not use AuthRage against systems you do not own or do not have explicit written permission to test.
+**Do not use AuthRage against systems you do not own or do not have explicit written permission to test.**
 
-- Safe by default: `run` refuses to send network requests unless you pass `--send`.
-- `--dry-run` validates a spec and shows planned cases with **no network traffic**.
-- No crawling, no fuzzing, no destructive payloads.
-- The tool only replays cases you define in the spec.
 - You are responsible for complying with laws, contracts, and program rules.
+- The tool only replays cases you define in a spec. It does not crawl or fuzz.
+- Review findings manually before acting; outputs can include false positives/negatives.
 
-## Requirements
+## Safe by default
 
-- Python 3.10+
-- No third-party runtime dependencies
+- `run` refuses to send network requests unless you pass `--send`.
+- `--dry-run` validates a spec and shows planned cases with **no network traffic**.
+- No destructive payloads. No captcha/bot-check bypass.
 
-## Install (local)
+## Quickstart
+
+Requirements: Python 3.10+ (no third-party runtime dependencies).
 
 ```bash
 # from the repo root
 uv venv
 uv pip install -e .
+
+# validate a spec (no network)
+uv run authrage run examples/spec.json --dry-run
+
+# generate a plan skeleton from OpenAPI (no network)
+uv run authrage plan examples/openapi.json -o plan.json
+
+# run against an AUTHORIZED target (sends requests)
+uv run authrage run examples/spec.json --send --format console
 ```
 
-Or with pip:
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-pip install -e .
-```
+If you do not use `uv`, `pip install -e .` in a venv works too.
 
 ## Spec format
 
@@ -82,16 +91,23 @@ Generate a plan skeleton from OpenAPI (no network):
 authrage plan examples/openapi.json -o plan.json
 ```
 
+Generate a plan skeleton from a HAR export (no network, auto-detected by extension/content):
+
+```bash
+authrage plan capture.har --har -o plan.json
+# or: authrage plan capture.har --from har -o plan.json
+```
+
 Run against an **authorized** target (sends requests):
 
 ```bash
 authrage run examples/spec.json --send --format console
 ```
 
-Write a report to a file:
+Write a report to a file (parent directories are created as needed):
 
 ```bash
-authrage run examples/spec.json --send --format json --output report.json
+authrage run examples/spec.json --send --format json --output reports/report.json
 ```
 
 Fail CI when findings meet a severity threshold (default: `high`):
@@ -113,6 +129,16 @@ authrage run examples/spec.json --send --fail-on high
 - `markdown`
 - `html`
 - `sarif`
+
+Reports include spec name, target/base URL, mode, and summary counts.
+
+## Limitations
+
+- MVP: heuristic checks may miss issues or report false positives.
+- No crawling, spidering, or endpoint discovery; you define the cases.
+- No automatic auth/token acquisition; provide role headers in the spec.
+- HAR/OpenAPI planning generates a skeleton - review and edit before use.
+- Only HTTP(S) requests defined by the spec are sent (and only with `--send`).
 
 ## Development
 

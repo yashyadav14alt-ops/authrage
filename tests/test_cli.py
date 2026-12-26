@@ -154,3 +154,73 @@ def test_invalid_format_is_usage_error(capsys):
     # argparse will reject invalid choices before our code runs, returning exit 2
     code = cli.main(["run", "spec.json", "--dry-run", "--format", "xml"])
     assert code == 2
+
+
+def test_plan_from_har_flag(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "_load_har", lambda p: {"log": {"entries": []}})
+    expected = {"name": "har-plan", "base_url": "https://api.example.test", "roles": {}, "cases": []}
+    monkeypatch.setattr(cli, "_build_plan_from_har", lambda har: expected)
+    out = tmp_path / "plan.json"
+    code = cli.main(["plan", "capture.har", "--har", "-o", str(out)])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == expected
+    assert "Wrote plan to" in captured.err
+
+
+def test_plan_from_har_auto_detect_extension(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_load_har", lambda p: {"log": {"entries": []}})
+    monkeypatch.setattr(cli, "_build_plan_from_har", lambda har: {"name": "har", "cases": []})
+    out = tmp_path / "plan.json"
+    code = cli.main(["plan", "input.har", "-o", str(out)])
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["name"] == "har"
+
+
+def test_plan_from_har_auto_detect_content(monkeypatch, tmp_path):
+    har_path = tmp_path / "capture.json"
+    har_path.write_text(json.dumps({"log": {"entries": [{"request": {}}]}}), encoding="utf-8")
+    monkeypatch.setattr(cli, "_load_har", lambda p: json.loads(Path(p).read_text(encoding="utf-8")))
+    monkeypatch.setattr(cli, "_build_plan_from_har", lambda har: {"name": "from-content", "cases": []})
+    out = tmp_path / "plan.json"
+    code = cli.main(["plan", str(har_path), "-o", str(out)])
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["name"] == "from-content"
+
+
+def test_plan_creates_parent_dirs(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_load_openapi", lambda _: {"openapi": "3.0.0"})
+    monkeypatch.setattr(cli, "_build_plan", lambda _: {"name": "x", "cases": []})
+    out = tmp_path / "nested" / "dir" / "plan.json"
+    code = cli.main(["plan", "openapi.json", "-o", str(out)])
+    assert code == 0
+    assert out.exists()
+    assert json.loads(out.read_text(encoding="utf-8"))["name"] == "x"
+
+
+def test_run_dry_run_creates_parent_dirs(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_load_spec", lambda _: sample_spec())
+    out = tmp_path / "nested" / "report.json"
+    code = cli.main(["run", "spec.json", "--dry-run", "--format", "json", "-o", str(out)])
+    assert code == 0
+    assert out.exists()
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["meta"]["mode"] == "dry-run"
+
+
+def test_run_send_normalizes_result_meta(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_load_spec", lambda _: sample_spec())
+
+    class FakeResult:
+        findings = []
+        responses = {"get-user-1": {"admin": {"status": 200}}}
+
+    monkeypatch.setattr(cli, "_run_spec", lambda spec, *, timeout, send: FakeResult())
+    code = cli.main(["run", "spec.json", "--send", "--format", "json"])
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["meta"]["name"] == "demo-api"
+    assert payload["meta"]["base_url"] == "https://api.example.test"
+    assert payload["meta"]["mode"] == "send"
+    assert payload["meta"]["requests_sent"] == 1

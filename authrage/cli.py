@@ -38,6 +38,12 @@ def _load_openapi(path: str) -> Any:
     return load_openapi(path)
 
 
+def _load_har(path: str) -> Any:
+    from .loader import load_har  # lazy
+
+    return load_har(path)
+
+
 def _build_plan(openapi: Any) -> Any:
     # Support a couple of plausible planner names.
     try:
@@ -50,13 +56,24 @@ def _build_plan(openapi: Any) -> Any:
         return plan_from_openapi(openapi)
 
 
+def _build_plan_from_har(har: Any) -> Any:
+    try:
+        from .planner import build_plan_from_har  # type: ignore
+
+        return build_plan_from_har(har)
+    except Exception:
+        from .planner import plan_from_har  # type: ignore
+
+        return plan_from_har(har)
+
+
 def _run_spec(spec: Any, *, timeout: float, send: bool) -> Any:
     from .runner import run_spec  # lazy
 
     return run_spec(spec, timeout=timeout, send=send)
 
 
-def _planned_cases(spec: Any) -> list[dict[str, Any]]:
+def _planned_cases(spec: Any) -> dict[str, Any]:
     # spec may be dict or object
     if isinstance(spec, dict):
         cases = spec.get("cases", []) or []
@@ -106,6 +123,20 @@ def _planned_cases(spec: Any) -> list[dict[str, Any]]:
     return {"name": name, "base_url": base_url, "cases": cases, "planned": planned}
 
 
+def _spec_meta(spec: Any) -> dict[str, Any]:
+    if isinstance(spec, dict):
+        return {
+            "name": spec.get("name") or "spec",
+            "base_url": spec.get("base_url") or "",
+            "cases_total": len(spec.get("cases") or []),
+        }
+    return {
+        "name": getattr(spec, "name", "spec") or "spec",
+        "base_url": getattr(spec, "base_url", "") or "",
+        "cases_total": len(getattr(spec, "cases", []) or []),
+    }
+
+
 def _result_for_dry_run(spec: Any) -> dict[str, Any]:
     plan = _planned_cases(spec)
     planned = plan["planned"]
@@ -142,23 +173,122 @@ def _extract_findings(result: Any) -> list[Any]:
     return getattr(result, "findings", []) or []
 
 
+def _normalize_result(result: Any, *, spec: Any = None, mode: str = "send") -> Any:
+    """Ensure result has meta.name/base_url/mode for reporting."""
+    if isinstance(result, dict):
+        meta = dict(result.get("meta") or {})
+        if spec is not None:
+            sm = _spec_meta(spec)
+            meta.setdefault("name", sm["name"])
+            meta.setdefault("base_url", sm["base_url"])
+            meta.setdefault("cases_total", sm["cases_total"])
+        meta.setdefault("mode", mode)
+        out = dict(result)
+        out["meta"] = meta
+        # convenience top-level aliases (some consumers look here)
+        out.setdefault("name", meta.get("name"))
+        out.setdefault("base_url", meta.get("base_url"))
+        out.setdefault("mode", meta.get("mode"))
+        return out
+
+    findings = _extract_findings(result)
+    meta: dict[str, Any] = {}
+    if spec is not None:
+        meta.update(_spec_meta(spec))
+    meta["mode"] = mode
+    for attr, key in (("spec_name", "name"), ("name", "name"), ("base_url", "base_url")):
+        v = getattr(result, attr, None)
+        if v and not meta.get(key):
+            meta[key] = v
+    responses = getattr(result, "responses", None)
+    if isinstance(responses, dict):
+        meta.setdefault("requests_sent", sum(len(v) for v in responses.values() if isinstance(v, dict)))
+    out: dict[str, Any] = {"meta": meta, "findings": findings}
+    if isinstance(responses, dict):
+        out["responses"] = responses
+    return out
+
+
+def _ensure_parent_dir(path: str | None) -> None:
+    if not path:
+        return
+    p = Path(path)
+    parent = p.parent
+    if str(parent) and not parent.exists():
+        parent.mkdir(parents=True, exist_ok=True)
+
+
 def _write_output(text: str, output: str | None) -> None:
     if output:
+        _ensure_parent_dir(output)
         Path(output).write_text(text, encoding="utf-8")
     else:
         # console already has newline; other renderers also end with newline
         sys.stdout.write(text)
 
+
+def _looks_like_har(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    log = obj.get("log")
+    if isinstance(log, dict) and isinstance(log.get("entries"), list):
+        return True
+    # some HAR-ish files have entries at top level
+    if isinstance(obj.get("entries"), list) and ("version" in obj or "creator" in obj):
+        return True
+    return False
+
+
+def _detect_plan_format(path: str, explicit: str | None = None, har_flag: bool = False) -> str:
+    if har_flag:
+        return "har"
+    if explicit:
+        fmt = explicit.lower().strip()
+        if fmt not in ("har", "openapi"):
+            raise ValueError(f"unsupported --from format {explicit!r}; use har or openapi")
+        return fmt
+    p = Path(path)
+    if p.suffix.lower() == ".har":
+        return "har"
+    # content sniff for .json files that are actually HARs
+    try:
+        raw = p.read_text(encoding="utf-8")
+        obj = json.loads(raw)
+        if _looks_like_har(obj):
+            return "har"
+    except Exception:
+        pass
+    return "openapi"
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
+    input_path = args.input
+    explicit = getattr(args, "from_format", None)
+    har_flag = bool(getattr(args, "har", False))
     try:
-        openapi = _load_openapi(args.openapi)
+        fmt = _detect_plan_format(input_path, explicit=explicit, har_flag=har_flag)
     except Exception as e:
-        _eprint(f"error: failed to load OpenAPI: {e}")
+        _eprint(f"error: {e}")
         return 2
+
     try:
-        plan = _build_plan(openapi)
+        if fmt == "har":
+            har = _load_har(input_path)
+            try:
+                plan = _build_plan_from_har(har)
+            except Exception as e:
+                _eprint(f"error: failed to build plan from HAR: {e}")
+                return 2
+        else:
+            openapi = _load_openapi(input_path)
+            try:
+                plan = _build_plan(openapi)
+            except Exception as e:
+                _eprint(f"error: failed to build plan: {e}")
+                return 2
     except Exception as e:
-        _eprint(f"error: failed to build plan: {e}")
+        label = "HAR" if fmt == "har" else "OpenAPI"
+        _eprint(f"error: failed to load {label}: {e}")
         return 2
 
     # plan may be dict or model
@@ -182,6 +312,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     out = args.output
     if out:
+        _ensure_parent_dir(out)
         Path(out).write_text(text, encoding="utf-8")
         _eprint(f"Wrote plan to {out}")
     else:
@@ -225,6 +356,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except Exception as e:
         _eprint(f"error: run failed: {e}")
         return 2
+
+    result = _normalize_result(result, spec=spec, mode="send")
 
     try:
         rendered = render_report(result, fmt)
@@ -279,8 +412,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.set_defaults(func=_cmd_run)
 
-    plan = sub.add_parser("plan", help="Generate a test-plan skeleton from OpenAPI (no requests sent).")
-    plan.add_argument("openapi", help="Path to OpenAPI JSON file.")
+    plan = sub.add_parser(
+        "plan",
+        help="Generate a test-plan skeleton from OpenAPI or HAR (no requests sent).",
+    )
+    plan.add_argument("input", help="Path to OpenAPI JSON or HAR file.")
+    plan.add_argument(
+        "--from",
+        dest="from_format",
+        choices=["har", "openapi"],
+        help="Input format (default: auto-detect by extension/content).",
+    )
+    plan.add_argument(
+        "--har",
+        action="store_true",
+        help="Treat input as HAR (shorthand for --from har).",
+    )
     plan.add_argument("-o", "--output", help="Write plan JSON to file instead of stdout.")
     plan.set_defaults(func=_cmd_plan)
 
