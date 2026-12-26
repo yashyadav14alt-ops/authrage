@@ -1,0 +1,29 @@
+{
+  "name": "demo-api",
+  "base_url": "https://api.example.test",
+  "roles": {
+    "admin": {"headers": {"Authorization": "Bearer ADMIN_TOKEN"}},
+    "user": {"headers": {"Authorization": "Bearer USER_TOKEN"}},
+    "anon": {"headers": {}}
+  },
+  "cases": [
+    {
+      "id": "get-user-1",
+      "method": "GET",
+      "path": "/users/1",
+      "owner_role": "user",
+      "allow_roles": ["admin", "user"],
+      "deny_roles": ["anon"],
+      "expect": {"status": 200}
+    },
+    {
+      "id": "admin-list-users",
+      "method": "GET",
+      "path": "/admin/users",
+      "owner_role": "admin",
+      "allow_roles": ["admin"],
+      "deny_roles": ["user", "anon"],
+      "expect": {"status": 200}
+    }
+  ]
+}
