@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AuthRage — Authorized API Access-Control Testing</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0b1020;color:#e8eefc;line-height:1.5}
+    .wrap{max-width:980px;margin:0 auto;padding:40px 20px}
+    .card{background:#121a33;border:1px solid #26345f;border-radius:14px;padding:24px;margin:16px 0}
+    a{color:#8fd3ff} .btn{display:inline-block;background:#4f8cff;color:#fff;text-decoration:none;padding:10px 14px;border-radius:10px;margin-right:10px}
+    pre{background:#0a0f1f;padding:14px;border-radius:10px;overflow:auto}
+    .muted{color:#a9b7d9} .pill{display:inline-block;background:#1a2647;border:1px solid #35508f;padding:4px 10px;border-radius:999px;font-size:13px;margin:4px 6px 0 0}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <p class="pill">Authorized testing only</p><p class="pill">Safe by default</p><p class="pill">Stdlib Python</p>
+    <h1>AuthRage</h1>
+    <p class="muted">Replay user-provided API requests across roles to catch IDOR/BOLA/BFLA, missing auth, and leakage signals. No crawling. No requests unless you pass <code>--send</code>.</p>
+    <p>
+      <a class="btn" href="https://github.com/yashyadav14alt-ops/authrage">GitHub</a>
+      <a class="btn" href="reports/demo.html" style="background:#2a365f">Demo report</a>
+    </p>
+    <div class="card">
+      <h2>Quick start</h2>
+      <pre><code>python -m authrage plan examples/openapi.json -o spec.json
+python -m authrage run spec.json --dry-run
+python -m authrage run spec.json --send --format html -o report.html</code></pre>
+    </div>
+    <div class="card">
+      <h2>What it finds</h2>
+      <ul>
+        <li>ARZ001 BOLA/IDOR (object access across roles)</li>
+        <li>ARZ002 BFLA (privileged action reachable by low role)</li>
+        <li>ARZ003 Missing auth (anon success)</li>
+        <li>ARZ004 Inconsistent auth (5xx on denied role)</li>
+        <li>ARZ005 Sensitive leakage heuristic</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Demo</h2>
+      <p class="muted">The included demo report was generated against a local intentionally vulnerable API (127.0.0.1) using <code>--send</code>.</p>
+      <p><a href="reports/demo.html">Open demo report</a></p>
+    </div>
+  </div>
+</body>
+</html>

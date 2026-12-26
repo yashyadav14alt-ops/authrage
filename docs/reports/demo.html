@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AuthRage report - demo-api</title>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; color: #111; }
+    code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.95em; }
+    table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+    th, td { border: 1px solid #ddd; padding: 8px; vertical-align: top; text-align: left; }
+    th { background: #f6f6f6; }
+    .summary span { display: inline-block; margin-right: 12px; }
+  </style>
+</head>
+<body>
+  <h1>AuthRage report: demo-api</h1>
+  <p><strong>Target:</strong> <code>http://127.0.0.1:8767</code></p><p><strong>Mode:</strong> send</p><p><strong>Cases:</strong> 1</p><p><strong>Requests sent:</strong> 3</p>
+  <p class="summary">
+    <span><strong>Total:</strong> 4</span>
+    <span><strong>Critical:</strong> </span>
+    <span><strong>High:</strong> 2</span>
+    <span><strong>Medium:</strong> 2</span>
+    <span><strong>Low:</strong> </span>
+    <span><strong>Info:</strong> </span>
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Severity</th><th>Rule</th><th>Title</th><th>Case</th><th>Role</th><th>Endpoint</th><th>Message</th><th>Evidence</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>HIGH</td><td>ARZ002</td><td>BFLA: function/role access control failure</td><td>get-user-2</td><td>user</td><td><code></code></td><td>Denied role &#x27;user&#x27; received success status 200; endpoint may allow unauthorized function access.</td><td><code>{&quot;body_similarity_to_owner&quot;: 0.5686, &quot;id_mismatches&quot;: [{&quot;key&quot;: &quot;id&quot;, &quot;other_values&quot;: [&quot;2&quot;], &quot;owner_values&quot;: [&quot;1&quot;]}, {&quot;key&quot;: &quot;email&quot;, &quot;other_values&quot;: [&quot;victim@example.com&quot;], &quot;owner_values&quot;: [&quot;admin@example.com&quot;]}], &quot;id_overlaps&quot;: [], &quot;method&quot;: &quot;GET&quot;, &quot;owner_role&quot;: &quot;admin&quot;, &quot;owner_status&quot;: 200, &quot;path&quot;: &quot;/users/2&quot;, &quot;role&quot;: &quot;user&quot;, &quot;status&quot;: 200, &quot;url&quot;: &quot;http://127.0.0.1:8767/users/2&quot;}</code></td></tr>
+<tr><td>HIGH</td><td>ARZ001</td><td>BOLA/IDOR: object access control failure</td><td>get-user-2</td><td>user</td><td><code></code></td><td>Denied role &#x27;user&#x27; received a success response different object data on object-id endpoint (id mismatch) relative to owner role &#x27;admin&#x27; (possible BOLA/IDOR).</td><td><code>{&quot;body_similarity_to_owner&quot;: 0.5686, &quot;id_mismatches&quot;: [{&quot;key&quot;: &quot;id&quot;, &quot;other_values&quot;: [&quot;2&quot;], &quot;owner_values&quot;: [&quot;1&quot;]}, {&quot;key&quot;: &quot;email&quot;, &quot;other_values&quot;: [&quot;victim@example.com&quot;], &quot;owner_values&quot;: [&quot;admin@example.com&quot;]}], &quot;id_overlaps&quot;: [], &quot;method&quot;: &quot;GET&quot;, &quot;object_id_path&quot;: true, &quot;owner_body_excerpt&quot;: &quot;{\&quot;id\&quot;:1,\&quot;email\&quot;:\&quot;admin@example.com\&quot;,\&quot;role\&quot;:\&quot;admin\&quot;}&quot;, &quot;owner_role&quot;: &quot;admin&quot;, &quot;owner_status&quot;: 200, &quot;path&quot;: &quot;/users/2&quot;, &quot;role&quot;: &quot;user&quot;, &quot;role_body_excerpt&quot;: &quot;{\&quot;id\&quot;:2,\&quot;email\&quot;:\&quot;victim@example.com\&quot;,\&quot;role\&quot;:\&quot;user\&quot;}&quot;, &quot;status&quot;: 200, &quot;url&quot;: &quot;http://127.0.0.1:8767/users/2&quot;}</code></td></tr>
+<tr><td>MEDIUM</td><td>ARZ005</td><td>Sensitive identifier/data leakage</td><td>get-user-2</td><td>admin</td><td><code></code></td><td>Response for role &#x27;admin&#x27; contains sensitive-looking fields/values.</td><td><code>{&quot;body_excerpt&quot;: &quot;{\&quot;id\&quot;:1,\&quot;email\&quot;:\&quot;admin@example.com\&quot;,\&quot;role\&quot;:\&quot;admin\&quot;}&quot;, &quot;role&quot;: &quot;admin&quot;, &quot;sensitive_hits&quot;: [&quot;field:email&quot;, &quot;value:admin@example.com&quot;], &quot;status&quot;: 200, &quot;url&quot;: &quot;http://127.0.0.1:8767/users/2&quot;}</code></td></tr>
+<tr><td>MEDIUM</td><td>ARZ005</td><td>Sensitive identifier/data leakage</td><td>get-user-2</td><td>user</td><td><code></code></td><td>Response for role &#x27;user&#x27; contains sensitive-looking fields/values.</td><td><code>{&quot;body_excerpt&quot;: &quot;{\&quot;id\&quot;:2,\&quot;email\&quot;:\&quot;victim@example.com\&quot;,\&quot;role\&quot;:\&quot;user\&quot;}&quot;, &quot;role&quot;: &quot;user&quot;, &quot;sensitive_hits&quot;: [&quot;field:email&quot;, &quot;value:victim@example.com&quot;], &quot;status&quot;: 200, &quot;url&quot;: &quot;http://127.0.0.1:8767/users/2&quot;}</code></td></tr>
+    </tbody>
+  </table>
+</body>
+</html>
