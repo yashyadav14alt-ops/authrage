@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from authrage.planner import build_plan, plan_from_har, plan_from_openapi
+from authrage.planner import (
+    build_plan,
+    build_role_matrix,
+    generate_matrix_spec,
+    plan_from_har,
+    plan_from_openapi,
+)
 from authrage.loader import SpecLoadError, load_spec
 
 
@@ -267,3 +273,138 @@ def test_plan_from_har_rejects_empty_entries(tmp_path: Path) -> None:
 def test_plan_from_har_rejects_missing_file(tmp_path: Path) -> None:
     with pytest.raises(SpecLoadError, match="not found"):
         plan_from_har(tmp_path / "nope.har")
+
+
+def test_plan_from_openapi_includes_matrix_field(tmp_path: Path) -> None:
+    spec = plan_from_openapi(_write_openapi(tmp_path, _minimal_openapi()))
+    cases = {c["id"]: c for c in spec["cases"]}
+
+    get_user = cases["get-user-by-id"]
+    assert "matrix" in get_user
+    matrix = {m["role"]: m["expected"] for m in get_user["matrix"]}
+    assert matrix["admin"] == "allow"
+    assert matrix["user"] == "allow"
+    assert matrix["anon"] == "deny"
+
+    health = cases["health-check"]
+    health_matrix = {m["role"]: m["expected"] for m in health["matrix"]}
+    assert health_matrix == {"admin": "allow", "user": "allow", "anon": "allow"}
+
+
+def test_plan_from_openapi_uses_x_authrage_hints(tmp_path: Path) -> None:
+    doc = _minimal_openapi()
+    doc["paths"]["/reports/{id}"] = {
+        "get": {
+            "operationId": "getReport",
+            "security": [{"bearerAuth": []}],
+            "x-authrage": {
+                "owner_role": "analyst",
+                "allow_roles": ["admin", "analyst"],
+                "deny_roles": ["user", "anon"],
+                "notes": "Analyst-owned report",
+            },
+            "responses": {"200": {"description": "ok"}},
+        }
+    }
+    spec = plan_from_openapi(_write_openapi(tmp_path, doc))
+    case = next(c for c in spec["cases"] if c["id"] == "get-report")
+
+    assert case["owner_role"] == "analyst"
+    assert case["allow_roles"] == ["admin", "analyst"]
+    assert case["deny_roles"] == ["user", "anon"]
+    assert case["notes"] == "Analyst-owned report"
+    assert case["x-authrage"]["owner_role"] == "analyst"
+    matrix = {m["role"]: m["expected"] for m in case["matrix"]}
+    assert matrix["analyst"] == "allow"
+    assert matrix["user"] == "deny"
+    assert matrix["anon"] == "deny"
+
+
+def test_plan_from_openapi_x_authrage_skip(tmp_path: Path) -> None:
+    doc = _minimal_openapi()
+    doc["paths"]["/internal/ping"] = {
+        "get": {
+            "operationId": "internalPing",
+            "x-authrage": {"skip": True},
+            "responses": {"200": {"description": "ok"}},
+        }
+    }
+    spec = plan_from_openapi(_write_openapi(tmp_path, doc))
+    ids = {c["id"] for c in spec["cases"]}
+    assert "internal-ping" not in ids
+    # existing cases still present
+    assert "health-check" in ids
+
+
+def test_build_role_matrix_from_spec_dict() -> None:
+    spec = {
+        "roles": {"admin": {}, "user": {}, "anon": {}},
+        "cases": [
+            {"id": "c1", "method": "GET", "path": "/x", "allow_roles": ["admin", "user"], "deny_roles": ["anon"]},
+            {"id": "c2", "method": "POST", "path": "/y", "allow_roles": ["admin"], "deny_roles": ["user", "anon"]},
+        ],
+    }
+    matrix = build_role_matrix(spec)
+    assert len(matrix) == 6
+    c1 = [m for m in matrix if m["case_id"] == "c1"]
+    assert {(m["role"], m["expected"]) for m in c1} == {("admin", "allow"), ("user", "allow"), ("anon", "deny")}
+    c2 = [m for m in matrix if m["case_id"] == "c2"]
+    assert {(m["role"], m["expected"]) for m in c2} == {("admin", "allow"), ("user", "deny"), ("anon", "deny")}
+    assert all(m["method"] == "GET" for m in c1)
+    assert all(m["path"] == "/y" for m in c2)
+
+
+def test_build_role_matrix_from_cases_and_roles_list() -> None:
+    cases = [
+        {"id": "c1", "method": "GET", "path": "/x", "allow_roles": ["admin"], "deny_roles": ["anon"]},
+    ]
+    matrix = build_role_matrix(cases, roles=["admin", "user", "anon"])
+    assert [(m["role"], m["expected"]) for m in matrix] == [
+        ("admin", "allow"),
+        ("user", "unknown"),
+        ("anon", "deny"),
+    ]
+
+
+def test_build_role_matrix_infers_roles_when_missing() -> None:
+    cases = [
+        {"id": "c1", "method": "GET", "path": "/x", "allow_roles": ["owner"], "deny_roles": ["other"]},
+    ]
+    matrix = build_role_matrix(cases)
+    assert {(m["role"], m["expected"]) for m in matrix} == {("owner", "allow"), ("other", "deny")}
+
+
+def test_generate_matrix_spec_from_openapi_path(tmp_path: Path) -> None:
+    openapi_path = _write_openapi(tmp_path, _minimal_openapi())
+    out = tmp_path / "matrix-spec.json"
+    spec = generate_matrix_spec(openapi_path, out_path=out)
+
+    assert out.exists()
+    on_disk = json.loads(out.read_text(encoding="utf-8"))
+    assert on_disk["name"] == spec["name"]
+    assert "role_matrix" in spec
+    assert len(spec["role_matrix"]) > 0
+    # every case should have a matrix
+    assert all("matrix" in c for c in spec["cases"])
+    # role_matrix entries have expected keys
+    entry = spec["role_matrix"][0]
+    assert {"case_id", "role", "expected", "method", "path"}.issubset(entry.keys())
+
+
+def test_generate_matrix_spec_accepts_spec_dict_and_fills_matrix() -> None:
+    spec_dict = {
+        "name": "s",
+        "base_url": "https://api.example.test",
+        "roles": {"admin": {"headers": {}}, "anon": {"headers": {}}},
+        "cases": [
+            {"id": "c1", "method": "GET", "path": "/health", "allow_roles": ["admin", "anon"]},
+        ],
+    }
+    result = generate_matrix_spec(spec_dict)
+    assert result["cases"][0]["matrix"] == [
+        {"role": "admin", "expected": "allow"},
+        {"role": "anon", "expected": "allow"},
+    ]
+    assert len(result["role_matrix"]) == 2
+    # original dict not mutated
+    assert "matrix" not in spec_dict["cases"][0]

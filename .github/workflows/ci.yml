@@ -13,4 +13,5 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e . pytest
       - run: python -m pytest -q
+      - run: python -m authrage run examples/spec.json --dry-run
       - run: python -m authrage --help

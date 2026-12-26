@@ -77,6 +77,10 @@ def _guess_owner_role(path: str, operation: dict[str, Any] | None = None) -> str
         ext = operation.get("x-owner-role") or operation.get("x-authrage-owner-role")
         if isinstance(ext, str) and ext.strip():
             return ext.strip()
+        hint = _get_x_authrage(operation)
+        owner = hint.get("owner_role")
+        if isinstance(owner, str) and owner.strip():
+            return owner.strip()
     p = path.lower()
     # Common admin/privileged path markers.
     admin_markers = ("/admin", "/internal", "/management", "/staff", "/backoffice")
@@ -91,6 +95,110 @@ def _dedupe_roles(roles: list[str]) -> list[str]:
         if r not in out:
             out.append(r)
     return out
+
+
+def _normalize_role_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            name = item.strip()
+            if name not in out:
+                out.append(name)
+    return out
+
+
+def _get_x_authrage(operation: dict[str, Any]) -> dict[str, Any]:
+    hint = operation.get("x-authrage")
+    if isinstance(hint, dict):
+        return hint
+    return {}
+
+
+def _case_matrix(case: dict[str, Any], roles: list[str] | None = None) -> list[dict[str, str]]:
+    allow = {r for r in (case.get("allow_roles") or []) if isinstance(r, str)}
+    deny = {r for r in (case.get("deny_roles") or []) if isinstance(r, str)}
+    role_names = roles if roles is not None else list(dict.fromkeys([*list(case.get("allow_roles") or []), *list(case.get("deny_roles") or [])]))
+    out: list[dict[str, str]] = []
+    for role in role_names:
+        if not isinstance(role, str) or not role:
+            continue
+        if role in deny:
+            expected = "deny"
+        elif role in allow:
+            expected = "allow"
+        else:
+            expected = "unknown"
+        out.append({"role": role, "expected": expected})
+    return out
+
+
+def build_role_matrix(spec_or_cases: Any, roles: Any = None) -> list[dict[str, Any]]:
+    """Expand cases into per-role test expectations (allow/deny/unknown).
+
+    Accepts a spec dict (with "cases") or a list of case dicts. ``roles`` may be
+    a list of role names, a roles dict (spec["roles"]), or None to infer.
+    """
+    if isinstance(spec_or_cases, dict):
+        cases = spec_or_cases.get("cases", [])
+        if roles is None:
+            roles = spec_or_cases.get("roles")
+    elif isinstance(spec_or_cases, list):
+        cases = spec_or_cases
+    else:
+        raise TypeError("spec_or_cases must be a spec dict or a list of cases")
+
+    if not isinstance(cases, list):
+        raise TypeError("spec cases must be a list")
+
+    role_names: list[str] = []
+    if isinstance(roles, dict):
+        role_names = [str(k) for k in roles.keys()]
+    elif isinstance(roles, list):
+        role_names = [str(r) for r in roles if isinstance(r, str) and r]
+    elif roles is None:
+        seen: set[str] = set()
+        for case in cases:
+            if not isinstance(case, dict):
+                continue
+            for key in ("allow_roles", "deny_roles"):
+                for r in case.get(key, []) or []:
+                    if isinstance(r, str) and r not in seen:
+                        seen.add(r)
+                        role_names.append(r)
+    else:
+        raise TypeError("roles must be a list, dict, or None")
+
+    matrix: list[dict[str, Any]] = []
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        case_id = case.get("id", "")
+        method = str(case.get("method", "GET")).upper()
+        path = case.get("path", "")
+        allow = {r for r in (case.get("allow_roles") or []) if isinstance(r, str)}
+        deny = {r for r in (case.get("deny_roles") or []) if isinstance(r, str)}
+        test_roles = role_names
+        if not test_roles:
+            test_roles = list(dict.fromkeys([*list(case.get("allow_roles") or []), *list(case.get("deny_roles") or [])]))
+        for role in test_roles:
+            if role in deny:
+                expected = "deny"
+            elif role in allow:
+                expected = "allow"
+            else:
+                expected = "unknown"
+            matrix.append(
+                {
+                    "case_id": case_id,
+                    "role": role,
+                    "expected": expected,
+                    "method": method,
+                    "path": path,
+                }
+            )
+    return matrix
 
 
 def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
@@ -129,6 +237,10 @@ def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
                 continue
             if not isinstance(op, dict):
                 op = {}
+            hint = _get_x_authrage(op)
+            if hint.get("skip") is True:
+                continue
+
             op_id = op.get("operationId")
             if isinstance(op_id, str) and op_id.strip():
                 case_id = _slug(op_id)
@@ -148,11 +260,22 @@ def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
                 "path": path,
             }
 
-            if _has_security(op, doc):
+            secured = _has_security(op, doc)
+            explicit_allow = _normalize_role_list(hint.get("allow_roles"))
+            explicit_deny = _normalize_role_list(hint.get("deny_roles"))
+            explicit_owner = hint.get("owner_role")
+
+            if secured or explicit_allow or explicit_deny or (isinstance(explicit_owner, str) and explicit_owner.strip()):
                 owner_role = _guess_owner_role(path, op)
                 case["owner_role"] = owner_role
-                case["allow_roles"] = _dedupe_roles(["admin", owner_role])
-                case["deny_roles"] = ["anon"]
+                if explicit_allow:
+                    case["allow_roles"] = explicit_allow
+                else:
+                    case["allow_roles"] = _dedupe_roles(["admin", owner_role])
+                if explicit_deny:
+                    case["deny_roles"] = explicit_deny
+                else:
+                    case["deny_roles"] = ["anon"]
                 case["expect"] = {"status": 200}
             else:
                 # public endpoint skeleton - still testable
@@ -169,6 +292,18 @@ def plan_from_openapi(openapi_path: str | Path) -> dict[str, Any]:
                                 params.append(nm)
             if params:
                 case["notes"] = f"Path params: {', '.join(params)}. Replace with real IDs."
+
+            hint_notes = hint.get("notes")
+            if isinstance(hint_notes, str) and hint_notes.strip():
+                case["notes"] = hint_notes.strip()
+
+            # matrix field listing roles to test
+            matrix_roles = _dedupe_roles(["admin", "user", "anon", *case.get("allow_roles", []), *case.get("deny_roles", [])])
+            case["matrix"] = _case_matrix(case, matrix_roles)
+
+            # surface x-authrage hints when present (without overriding normalized fields)
+            if hint:
+                case["x-authrage"] = hint
 
             cases.append(case)
 
@@ -476,6 +611,7 @@ def plan_from_har(har_path: str | Path | dict[str, Any]) -> dict[str, Any]:
     }
     return spec
 
+
 def build_plan(source: Any) -> dict[str, Any]:
     """Build a test-plan skeleton from an OpenAPI/HAR dict or file path."""
     if isinstance(source, (str, Path)):
@@ -519,3 +655,46 @@ def build_plan(source: Any) -> dict[str, Any]:
             except Exception:
                 pass
     raise TypeError("source must be a dict or path")
+
+
+def generate_matrix_spec(openapi_or_spec_path: str | Path | dict[str, Any], out_path: str | Path | None = None) -> dict[str, Any]:
+    """Build/load a spec and ensure each case has a role matrix.
+
+    Accepts an OpenAPI/spec dict, or a path to an OpenAPI/HAR/spec JSON file.
+    When out_path is provided, writes the resulting spec JSON.
+    """
+    source = openapi_or_spec_path
+    spec: dict[str, Any]
+    if isinstance(source, dict):
+        if "cases" in source and "roles" in source and "paths" not in source and "log" not in source:
+            spec = json.loads(json.dumps(source))
+        else:
+            spec = build_plan(source)
+    else:
+        p = Path(source)
+        data = _load_json(p)
+        if "cases" in data and "roles" in data and "paths" not in data and "log" not in data:
+            spec = data
+        elif isinstance(data.get("log"), dict):
+            spec = plan_from_har(p)
+        else:
+            spec = plan_from_openapi(p)
+
+    roles = spec.get("roles", {})
+    role_names = list(roles.keys()) if isinstance(roles, dict) else []
+    cases = spec.get("cases", [])
+    if isinstance(cases, list):
+        for case in cases:
+            if not isinstance(case, dict):
+                continue
+            if "matrix" not in case:
+                case["matrix"] = _case_matrix(case, role_names)
+
+    # Top-level summary matrix
+    spec["role_matrix"] = build_role_matrix(spec, role_names)
+
+    if out_path is not None:
+        out = Path(out_path)
+        out.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return spec
+
