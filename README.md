@@ -37,6 +37,13 @@ It replays **user-provided** requests across roles and reports signals for:
 
 Requirements: Python 3.10+ (no third-party runtime dependencies).
 
+### Local demo (safe, localhost)
+```bash
+python examples/demo_api.py
+# in another terminal:
+python -m authrage run examples/demo_spec.json --send --format html -o report.html
+```
+
 ```bash
 # from the repo root
 uv venv
