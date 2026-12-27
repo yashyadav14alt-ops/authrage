@@ -143,6 +143,22 @@ authrage run examples/spec.json --send --fail-on high
 
 Reports include spec name, target/base URL, mode, and summary counts.
 
+
+## Free vs Pro
+
+| | Free (MIT) | Pro (Insane) |
+|---|---|---|
+| Spec-driven role replay (IDOR/BOLA/BFLA) | Yes | Yes |
+| OpenAPI/HAR import | Yes | Yes |
+| JSON/Markdown/HTML/SARIF reports | Yes | Yes |
+| Safe-by-default local/authorized mode | Yes | Yes |
+| Auto auth-matrix generation from real traffic | - | Yes |
+| Deep object-state diffing / multi-step flows | - | Yes |
+| CI policy gates + PR comments | - | Yes |
+| Team dashboard / hosted reports | - | Yes |
+| Continuous regression monitoring | - | Yes |
+
+**Free CLI stays free (MIT).** Pro is the "insane" tier for teams securing APIs ? contact: yashyadav14alt-ops@users.noreply.github.com.
 ## Limitations
 
 - MVP: heuristic checks may miss issues or report false positives.
