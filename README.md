@@ -162,3 +162,8 @@ uv run pytest -q
 ## Status
 
 MVP. Expect false positives/negatives. Review findings manually before acting.
+
+
+## Related tools
+
+- [VibeGuard](https://github.com/yashyadav14alt-ops/vibeguard) ? fast static security scanner for vibe-coded projects.
